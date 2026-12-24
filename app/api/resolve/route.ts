@@ -26,18 +26,27 @@ async function logDownload(input: {
   error_code?: string;
 }) {
   const base = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!base || !key) return;
+  const anonKey = process.env.SUPABASE_ANON_KEY;
+  const logToken = process.env.SUPABASE_LOG_TOKEN;
+  if (!base || !anonKey || !logToken) return;
   try {
-    const response = await fetch(`${base.replace(/\/$/, "")}/rest/v1/download_jobs`, {
+    const response = await fetch(`${base.replace(/\/$/, "")}/rest/v1/rpc/record_download_job`, {
       method: "POST",
       headers: {
-        apikey: key,
-        Authorization: `Bearer ${key}`,
-        "Content-Type": "application/json",
-        Prefer: "return=minimal"
+        apikey: anonKey,
+        Authorization: `Bearer ${anonKey}`,
+        "Content-Type": "application/json"
       },
-      body: JSON.stringify(input),
+      body: JSON.stringify({
+        p_token: logToken,
+        p_source_url: input.source_url,
+        p_platform: input.platform,
+        p_media_type: input.media_type,
+        p_quality: input.quality ?? null,
+        p_status: input.status,
+        p_file_name: input.file_name ?? null,
+        p_error_code: input.error_code ?? null
+      }),
       signal: AbortSignal.timeout(4000),
       cache: "no-store"
     });
