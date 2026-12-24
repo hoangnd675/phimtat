@@ -1,5 +1,6 @@
 import asyncio
 import hmac
+import logging
 import os
 import time
 from collections import defaultdict, deque
@@ -10,6 +11,7 @@ import yt_dlp
 from fastapi import FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
+logger = logging.getLogger("media_metadata")
 app = FastAPI(title="Universal Media Metadata", docs_url=None, redoc_url=None)
 
 ALLOWED_HOSTS = {
@@ -40,7 +42,7 @@ def inspect_sync(url: str) -> dict[str, Any]:
     opts = {
         "quiet": True, "no_warnings": True, "skip_download": True,
         "noplaylist": False, "extract_flat": False, "socket_timeout": 15,
-        "retries": 1, "fragment_retries": 1, "ignoreerrors": True,
+        "retries": 2, "fragment_retries": 2, "ignoreerrors": False,
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
@@ -69,11 +71,8 @@ def inspect_sync(url: str) -> dict[str, Any]:
                 rate = fmt.get("abr") or (fmt.get("tbr") if not vcodec or vcodec == "none" else None)
                 if isinstance(rate, (int, float)) and rate > 0:
                     audio_rates.append(float(rate))
-            # A video's poster/thumbnail is not counted as a downloadable image.
             if ext in IMAGE_EXTENSIONS and (not vcodec or vcodec == "none"):
                 has_image = True
-
-        # Some extractors expose gallery images as entries rather than formats.
         if item.get("_type") == "image" or item.get("media_type") == "image":
             has_image = True
 
@@ -133,6 +132,8 @@ async def inspect(body: InspectRequest, request: Request, x_api_key: str | None 
     try:
         return await asyncio.wait_for(asyncio.to_thread(inspect_sync, url), timeout=45)
     except asyncio.TimeoutError as exc:
+        logger.warning("Media inspection timed out")
         raise HTTPException(status_code=504, detail="Media inspection timed out") from exc
     except Exception as exc:
+        logger.exception("Media inspection failed (%s)", type(exc).__name__)
         raise HTTPException(status_code=422, detail="The media source could not be inspected") from exc
