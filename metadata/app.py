@@ -39,11 +39,26 @@ def check_url(value: str) -> str:
 
 
 def inspect_sync(url: str) -> dict[str, Any]:
+    host = (urlparse(url).hostname or "").lower()
+    is_facebook = host == "fb.watch" or host.endswith("facebook.com")
     opts = {
-        "quiet": True, "no_warnings": True, "skip_download": True,
-        "noplaylist": False, "extract_flat": False, "socket_timeout": 15,
-        "retries": 2, "fragment_retries": 2, "ignoreerrors": False,
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "noplaylist": False,
+        "extract_flat": False,
+        "socket_timeout": 20,
+        "retries": 3,
+        "fragment_retries": 3,
+        "extractor_retries": 2,
+        "ignoreerrors": False,
     }
+
+    # Facebook increasingly rejects generic HTTP clients. curl-cffi is installed
+    # through the yt-dlp extra; impersonate only Facebook, not every extractor.
+    if is_facebook:
+        opts["impersonate"] = "chrome"
+
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
     if not info:
@@ -130,10 +145,10 @@ async def inspect(body: InspectRequest, request: Request, x_api_key: str | None 
     window.append(now)
     url = check_url(body.url)
     try:
-        return await asyncio.wait_for(asyncio.to_thread(inspect_sync, url), timeout=45)
+        return await asyncio.wait_for(asyncio.to_thread(inspect_sync, url), timeout=50)
     except asyncio.TimeoutError as exc:
-        logger.warning("Media inspection timed out")
-        raise HTTPException(status_code=504, detail="Media inspection timed out") from exc
+        logger.warning("Media inspection timed out for host=%s", urlparse(url).hostname)
+        raise HTTPException(status_code=504, detail="Media inspection timed out; the source may be blocking automated access") from exc
     except Exception as exc:
-        logger.exception("Media inspection failed (%s)", type(exc).__name__)
-        raise HTTPException(status_code=422, detail="The media source could not be inspected") from exc
+        logger.exception("Media inspection failed for host=%s (%s)", urlparse(url).hostname, type(exc).__name__)
+        raise HTTPException(status_code=422, detail="The media source could not be inspected. It may require login or may be temporarily blocking automated requests.") from exc
