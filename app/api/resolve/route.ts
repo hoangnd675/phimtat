@@ -5,6 +5,47 @@ export const maxDuration = 60;
 export const dynamic = "force-dynamic";
 
 type Mode = "video" | "audio" | "image";
+type Platform = "tiktok" | "facebook" | "instagram" | "youtube";
+
+function detectPlatform(url: URL): Platform | null {
+  const host = url.hostname.toLowerCase().replace(/^www\\./, "");
+  if (host === "tiktok.com" || host.endsWith(".tiktok.com")) return "tiktok";
+  if (host === "facebook.com" || host.endsWith(".facebook.com") || host === "fb.watch") return "facebook";
+  if (host === "instagram.com" || host.endsWith(".instagram.com")) return "instagram";
+  if (host === "youtube.com" || host.endsWith(".youtube.com") || host === "youtu.be") return "youtube";
+  return null;
+}
+
+async function logDownload(input: {
+  source_url: string;
+  platform: Platform;
+  media_type: Mode | "unknown";
+  quality?: string;
+  status: "completed" | "failed";
+  file_name?: string;
+  error_code?: string;
+}) {
+  const base = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!base || !key) return;
+  try {
+    const response = await fetch(`${base.replace(/\\/$/, "")}/rest/v1/download_jobs`, {
+      method: "POST",
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+        Prefer: "return=minimal"
+      },
+      body: JSON.stringify(input),
+      signal: AbortSignal.timeout(4000),
+      cache: "no-store"
+    });
+    if (!response.ok) console.error("Supabase history write failed", response.status);
+  } catch (error) {
+    console.error("Supabase history write error", error);
+  }
+}
 const json = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
 function authorized(req: NextRequest): boolean {
@@ -29,6 +70,8 @@ export async function POST(req: NextRequest) {
   let parsed: URL;
   try { parsed = new URL(inputUrl); } catch { return json({ error: "invalid_url" }, 400); }
   if (!["http:", "https:"].includes(parsed.protocol)) return json({ error: "invalid_url_protocol" }, 400);
+  const platform = detectPlatform(parsed);
+  if (!platform) return json({ error: "unsupported_platform", message: "Supported platforms: TikTok, Facebook, Instagram, YouTube." }, 400);
 
   const mode: Mode = body.mode === "audio" || body.mode === "image" ? body.mode : "video";
   const allowedQualities = new Set(["2160", "1440", "1080", "720", "480", "360"]);
@@ -42,18 +85,27 @@ export async function POST(req: NextRequest) {
     if (process.env.COBALT_API_KEY) headers.Authorization = `Api-Key ${process.env.COBALT_API_KEY}`;
     const upstream = await fetch(endpoint, { method: "POST", headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(50000), cache: "no-store" });
     const data = await upstream.json().catch(() => null) as Record<string, any> | null;
-    if (!upstream.ok) return json({ error: "extractor_error", status: upstream.status, detail: data?.error?.code ?? data?.text ?? "Extractor request failed." }, 502);
+    if (!upstream.ok) {
+      await logDownload({ source_url: inputUrl, platform, media_type: mode, quality: mode === "video" ? quality : undefined, status: "failed", error_code: `extractor_http_${upstream.status}` });
+      return json({ error: "extractor_error", status: upstream.status, detail: data?.error?.code ?? data?.text ?? "Extractor request failed." }, 502);
+    }
     if (!data) return json({ error: "invalid_extractor_response" }, 502);
-    if (data.status === "error") return json({ error: "media_unavailable", detail: data.error?.code ?? data.text ?? "The source could not be processed." }, 422);
+    if (data.status === "error") {
+      await logDownload({ source_url: inputUrl, platform, media_type: mode, quality: mode === "video" ? quality : undefined, status: "failed", error_code: String(data.error?.code ?? "media_unavailable") });
+      return json({ error: "media_unavailable", detail: data.error?.code ?? data.text ?? "The source could not be processed." }, 422);
+    }
     if (data.status === "picker" && Array.isArray(data.picker)) {
       const items = data.picker.filter((x: any) => typeof x?.url === "string" && x.url.startsWith("https://")).map((x: any, i: number) => ({ label: x.type === "photo" ? `Image ${i + 1}` : `Media ${i + 1}`, url: x.url, type: x.type ?? "media", thumbnail: x.thumb ?? null }));
+      await logDownload({ source_url: inputUrl, platform, media_type: "image", status: "completed", file_name: String(data.filename ?? "media") });
       return json({ status: "picker", title: data.filename ?? "media", items });
     }
     const resultUrl = typeof data.url === "string" ? data.url : null;
     if (!resultUrl || !resultUrl.startsWith("https://")) return json({ error: "no_download_url", detail: "Extractor did not return a secure HTTPS media URL." }, 502);
+    await logDownload({ source_url: inputUrl, platform, media_type: mode, quality: mode === "video" ? quality : undefined, status: "completed", file_name: String(data.filename ?? "media") });
     return json({ status: "ready", title: data.filename ?? "media", mode, quality: mode === "video" ? quality : undefined, downloadUrl: resultUrl, expires: data.expires ?? null });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown upstream error";
+    await logDownload({ source_url: inputUrl, platform, media_type: mode, quality: mode === "video" ? quality : undefined, status: "failed", error_code: "extractor_unreachable" });
     return json({ error: "extractor_unreachable", detail: message }, 502);
   }
 }
