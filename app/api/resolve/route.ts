@@ -8,7 +8,7 @@ type Mode = "video" | "audio" | "image";
 type Platform = "tiktok" | "facebook" | "instagram" | "youtube";
 
 function detectPlatform(url: URL): Platform | null {
-  const host = url.hostname.toLowerCase().replace(/^www\\./, "");
+  const host = url.hostname.toLowerCase().replace(/^www\./, "");
   if (host === "tiktok.com" || host.endsWith(".tiktok.com")) return "tiktok";
   if (host === "facebook.com" || host.endsWith(".facebook.com") || host === "fb.watch") return "facebook";
   if (host === "instagram.com" || host.endsWith(".instagram.com")) return "instagram";
@@ -29,7 +29,7 @@ async function logDownload(input: {
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!base || !key) return;
   try {
-    const response = await fetch(`${base.replace(/\\/$/, "")}/rest/v1/download_jobs`, {
+    const response = await fetch(`${base.replace(/\/$/, "")}/rest/v1/download_jobs`, {
       method: "POST",
       headers: {
         apikey: key,
