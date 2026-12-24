@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import os
 import time
 from collections import defaultdict, deque
@@ -19,6 +20,7 @@ ALLOWED_HOSTS = {
 }
 VIDEO_HEIGHTS = [4320, 2160, 1440, 1080, 720, 480, 360, 240, 144]
 AUDIO_BITRATES = [320, 256, 128, 96, 64, 8]
+IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "webp", "gif", "avif"}
 rate_windows: dict[str, deque[float]] = defaultdict(deque)
 
 
@@ -36,19 +38,12 @@ def check_url(value: str) -> str:
 
 def inspect_sync(url: str) -> dict[str, Any]:
     opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "skip_download": True,
-        "noplaylist": False,
-        "extract_flat": False,
-        "socket_timeout": 15,
-        "retries": 1,
-        "fragment_retries": 1,
-        "ignoreerrors": True,
+        "quiet": True, "no_warnings": True, "skip_download": True,
+        "noplaylist": False, "extract_flat": False, "socket_timeout": 15,
+        "retries": 1, "fragment_retries": 1, "ignoreerrors": True,
     }
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
-
     if not info:
         raise ValueError("No media information was returned")
 
@@ -56,15 +51,10 @@ def inspect_sync(url: str) -> dict[str, Any]:
     items = entries if entries else [info]
     video_heights: set[int] = set()
     audio_rates: list[float] = []
-    has_video = False
-    has_audio = False
-    has_image = False
-    image_count = 0
+    has_video = has_audio = has_image = False
 
     for item in items:
         formats = item.get("formats") or []
-        if item.get("thumbnails"):
-            has_image = True
         for fmt in formats:
             vcodec = fmt.get("vcodec")
             acodec = fmt.get("acodec")
@@ -79,18 +69,24 @@ def inspect_sync(url: str) -> dict[str, Any]:
                 rate = fmt.get("abr") or (fmt.get("tbr") if not vcodec or vcodec == "none" else None)
                 if isinstance(rate, (int, float)) and rate > 0:
                     audio_rates.append(float(rate))
-            if ext in {"jpg", "jpeg", "png", "webp", "gif", "avif"}:
+            # A video's poster/thumbnail is not counted as a downloadable image.
+            if ext in IMAGE_EXTENSIONS and (not vcodec or vcodec == "none"):
                 has_image = True
-        if item.get("is_live") is not True and (item.get("thumbnails") or item.get("thumbnail")):
-            image_count += 1
 
-    max_height = max(video_heights) if video_heights else 0
-    video_qualities = [str(height) for height in VIDEO_HEIGHTS if has_video and any(h >= height for h in video_heights)]
+        # Some extractors expose gallery images as entries rather than formats.
+        if item.get("_type") == "image" or item.get("media_type") == "image":
+            has_image = True
+
+    video_qualities = [
+        str(height) for height in VIDEO_HEIGHTS
+        if has_video and any(actual >= height for actual in video_heights)
+    ]
     max_audio_rate = max(audio_rates) if audio_rates else None
-    audio_qualities = [str(rate) for rate in AUDIO_BITRATES if max_audio_rate and rate <= max_audio_rate]
+    audio_qualities = [
+        str(rate) for rate in AUDIO_BITRATES
+        if max_audio_rate and rate <= max_audio_rate
+    ]
 
-    # Image URLs are not returned here; Cobalt remains responsible for resolving
-    # and downloading the original gallery assets.
     modes = []
     if has_image:
         modes.append({"id": "image", "label": "Ảnh", "qualities": ["original"]})
@@ -107,13 +103,11 @@ def inspect_sync(url: str) -> dict[str, Any]:
         "thumbnail": info.get("thumbnail"),
         "modes": modes,
         "available": {
-            "image": has_image,
-            "video": has_video,
-            "audio": has_audio,
+            "image": has_image, "video": has_video, "audio": has_audio,
             "videoHeights": sorted(video_heights, reverse=True),
             "maxAudioKbps": round(max_audio_rate) if max_audio_rate else None,
         },
-        "note": "Danh sách chất lượng được suy ra từ các định dạng mà extractor đọc được. Bộ tải Cobalt vẫn xác nhận khả năng tải ở bước tiếp theo.",
+        "note": "Chất lượng được suy ra từ định dạng nguồn mà yt-dlp đọc được; bộ tải sẽ xác nhận lại khi resolve.",
     }
 
 
@@ -125,9 +119,8 @@ def health():
 @app.post("/inspect")
 async def inspect(body: InspectRequest, request: Request, x_api_key: str | None = Header(default=None)):
     expected = os.getenv("METADATA_API_KEY", "")
-    if not expected or not x_api_key or not __import__("hmac").compare_digest(x_api_key, expected):
+    if not expected or not x_api_key or not hmac.compare_digest(x_api_key, expected):
         raise HTTPException(status_code=401, detail="Unauthorized")
-
     client_ip = request.client.host if request.client else "unknown"
     now = time.monotonic()
     window = rate_windows[client_ip]
@@ -136,13 +129,10 @@ async def inspect(body: InspectRequest, request: Request, x_api_key: str | None 
     if len(window) >= 20:
         raise HTTPException(status_code=429, detail="Rate limit exceeded")
     window.append(now)
-
     url = check_url(body.url)
     try:
         return await asyncio.wait_for(asyncio.to_thread(inspect_sync, url), timeout=45)
-    except asyncio.TimeoutError:
-        raise HTTPException(status_code=504, detail="Media inspection timed out")
-    except yt_dlp.utils.DownloadError as exc:
-        raise HTTPException(status_code=422, detail="The media source could not be inspected") from exc
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="Media inspection timed out") from exc
     except Exception as exc:
         raise HTTPException(status_code=422, detail="The media source could not be inspected") from exc
