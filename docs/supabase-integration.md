@@ -2,16 +2,26 @@
 
 Project: `downloader` (Singapore)
 
-The migration `supabase/migrations/202612250001_create_downloader_history.sql`
-creates `public.download_jobs` for server-side download request history.
+Migrations:
+- `202612250001_create_downloader_history.sql` creates `public.download_jobs`.
+- `202612250002_secure_download_history_rpc.sql` adds a token-gated RPC.
 
 ## Security model
 
-- RLS is enabled.
-- No policies are granted to `anon` or `authenticated`.
-- Only trusted server-side code using the Supabase service-role key may insert/read rows.
-- Never put the service-role key in the iOS Shortcut or commit it to GitHub.
-- Configure `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` as encrypted Vercel environment variables on the private gateway project.
+- RLS is enabled on `public.download_jobs`.
+- No direct table policies are granted to `anon` or `authenticated`.
+- The gateway calls `record_download_job` through PostgREST using the legacy anon key and a separate high-entropy logging token.
+- The logging token is stored only as a SHA-256 hash in the non-exposed `private.downloader_config` schema.
+- Never put a service-role key in the iOS Shortcut or commit secrets to GitHub.
+
+## Vercel gateway environment
+
+Configure these on `universal-media-downloader-private` for production, preview, and development:
+- `SUPABASE_URL`: project URL.
+- `SUPABASE_ANON_KEY`: public legacy anon key.
+- `SUPABASE_LOG_TOKEN`: secret token used only by the server-side gateway.
+
+The gateway writes a history row after a successful extraction or an extractor failure. History logging is best-effort and does not interrupt a media request.
 
 ## Fields
 
