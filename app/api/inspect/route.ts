@@ -4,6 +4,21 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
 
+const TRACKING_PARAMS = new Set([
+  "is_from_webapp", "sender_device", "sender_web_id", "share_app_id",
+  "share_item_id", "share_link_id", "share_author_id", "timestamp",
+  "checksum", "_r", "_t", "lang_source", "ug_btm"
+]);
+
+function normalizeSourceUrl(value: string): string {
+  const parsed = new URL(value);
+  parsed.hash = "";
+  for (const key of [...parsed.searchParams.keys()]) {
+    if (TRACKING_PARAMS.has(key.toLowerCase())) parsed.searchParams.delete(key);
+  }
+  return parsed.toString();
+}
+
 const json = (body: unknown, status = 200) =>
   NextResponse.json(body, {
     status,
@@ -47,8 +62,8 @@ export async function POST(req: NextRequest) {
     return json({ error: "invalid_json" }, 400);
   }
 
-  const url = typeof body.url === "string" ? body.url.trim() : "";
-  if (!url || url.length > 4096) {
+  const rawUrl = typeof body.url === "string" ? body.url.trim() : "";
+  if (!rawUrl || rawUrl.length > 4096) {
     return json({ error: "invalid_url", message: "Provide a media URL." }, 400);
   }
 
