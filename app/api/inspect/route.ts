@@ -68,6 +68,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    const url = normalizeSourceUrl(rawUrl);
     const upstream = await fetch(`${metadataUrl.replace(/\/$/, "")}/inspect`, {
       method: "POST",
       headers: {
