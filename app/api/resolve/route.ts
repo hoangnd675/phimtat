@@ -180,6 +180,29 @@ export async function POST(req: NextRequest) {
     const cobaltError = data?.error?.code ?? data?.text ?? null;
 
     if (data?.status === "error" || !upstream.ok) {
+      // Cobalt sometimes rejects an otherwise public post. Try the separate
+      // yt-dlp metadata service for progressive video before returning failure.
+      if (mode === "video" && process.env.METADATA_API_URL && process.env.METADATA_API_KEY) {
+        try {
+          const fallback = await fetch(`${process.env.METADATA_API_URL.replace(/\\/$/, "")}/resolve`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-API-Key": process.env.METADATA_API_KEY, Accept: "application/json" },
+            body: JSON.stringify({ url: inputUrl, mode, quality }),
+            signal: AbortSignal.timeout(49000),
+            cache: "no-store"
+          });
+          const fallbackData = await fallback.json().catch(() => null) as Record<string, any> | null;
+          const fallbackUrl = safeHttpsUrl(fallbackData?.url);
+          if (fallback.ok && fallbackData?.status === "ready" && fallbackUrl) {
+            const title = typeof fallbackData.title === "string" ? fallbackData.title : "media";
+            await logDownload({ source_url: inputUrl, platform, media_type: mode, quality, status: "processing", file_name: title });
+            return json({ status: "ready", title, mode, quality, downloadUrl: fallbackUrl, expires: fallbackData.expires ?? null, extractor: "yt-dlp-fallback" });
+          }
+          console.warn("yt-dlp fallback did not resolve source", fallback.status, fallbackData?.detail ?? fallbackData?.error ?? "unknown");
+        } catch (fallbackError) {
+          console.warn("yt-dlp fallback failed", fallbackError);
+        }
+      }
       const errorCode = String(cobaltError ?? `extractor_http_${upstream.status}`);
       await logDownload({
         source_url: inputUrl,
