@@ -6,7 +6,7 @@ import time
 from collections import defaultdict, deque
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
-from urllib.request import HTTPError, HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPError, HTTPRedirectHandler, Request as URLRequest, build_opener
 
 import yt_dlp
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -34,7 +34,7 @@ class InspectRequest(BaseModel):
 TRACKING_PARAMS = {
     "is_from_webapp", "sender_device", "sender_web_id", "share_app_id",
     "share_item_id", "share_link_id", "share_author_id", "timestamp",
-    "checksum", " _r", "_r", "_t", "lang_source", "ug_btm",
+    "checksum", "_r", "_t", "lang_source", "ug_btm",
 }
 
 
@@ -63,7 +63,7 @@ def normalize_url(value: str) -> str:
     if host in {"vt.tiktok.com", "vm.tiktok.com", "fb.watch"}:
         try:
             opener = build_opener(SafeRedirectHandler())
-            request = Request(value, headers={
+            request = URLRequest(value, headers={
                 "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1",
                 "Range": "bytes=0-0",
             }, method="GET")
