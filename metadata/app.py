@@ -187,7 +187,7 @@ def resolve_video_sync(url: str, quality: str) -> dict[str, Any]:
         "quiet": True, "no_warnings": True, "skip_download": True,
         "noplaylist": True, "socket_timeout": 18, "retries": 2,
         "fragment_retries": 2, "extractor_retries": 2, "ignoreerrors": False,
-        "format": "best[height<=?%(height)s][vcodec!=none][acodec!=none]/best[vcodec!=none][acodec!=none]",
+        "format": "best",
     }
     # First use yt-dlp's native extractor; retry social platforms with a browser TLS fingerprint.
     attempts.append(dict(base))
