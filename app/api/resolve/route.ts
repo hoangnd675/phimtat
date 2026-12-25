@@ -11,6 +11,21 @@ type HistoryStatus = "processing" | "failed";
 const VIDEO_QUALITIES = new Set(["4320", "2160", "1440", "1080", "720", "480", "360", "240", "144", "max"]);
 const AUDIO_BITRATES = new Set(["320", "256", "128", "96", "64", "8"]);
 
+const TRACKING_PARAMS = new Set([
+  "is_from_webapp", "sender_device", "sender_web_id", "share_app_id",
+  "share_item_id", "share_link_id", "share_author_id", "timestamp",
+  "checksum", "_r", "_t", "lang_source", "ug_btm"
+]);
+
+function normalizeSourceUrl(value: string): string {
+  const url = new URL(value);
+  url.hash = "";
+  for (const key of [...url.searchParams.keys()]) {
+    if (TRACKING_PARAMS.has(key.toLowerCase())) url.searchParams.delete(key);
+  }
+  return url.toString();
+}
+
 function detectPlatform(url: URL): Platform | null {
   const host = url.hostname.toLowerCase().replace(/^www\./, "");
   if (host === "tiktok.com" || host.endsWith(".tiktok.com")) return "tiktok";
@@ -106,14 +121,14 @@ export async function POST(req: NextRequest) {
     return json({ error: "invalid_json", message: "Request body must be valid JSON." }, 400);
   }
 
-  const inputUrl = typeof body.url === "string" ? body.url.trim() : "";
-  if (!inputUrl || inputUrl.length > 4096) {
+  const rawInputUrl = typeof body.url === "string" ? body.url.trim() : "";
+  if (!rawInputUrl || rawInputUrl.length > 4096) {
     return json({ error: "invalid_url", message: "Provide a media URL." }, 400);
   }
 
   let parsed: URL;
   try {
-    parsed = new URL(inputUrl);
+    parsed = new URL(rawInputUrl);
   } catch {
     return json({ error: "invalid_url", message: "The supplied URL is not valid." }, 400);
   }
@@ -122,7 +137,7 @@ export async function POST(req: NextRequest) {
     return json({ error: "invalid_url_protocol" }, 400);
   }
 
-  const platform = detectPlatform(parsed);
+  const inputUrl = normalizeSourceUrl(parsed.toString());\n  parsed = new URL(inputUrl);\n  const platform = detectPlatform(parsed);
   if (!platform) {
     return json({
       error: "unsupported_platform",
