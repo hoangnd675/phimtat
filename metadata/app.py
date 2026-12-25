@@ -5,7 +5,8 @@ import os
 import time
 from collections import defaultdict, deque
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.request import HTTPError, HTTPRedirectHandler, Request, build_opener
 
 import yt_dlp
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -30,12 +31,66 @@ class InspectRequest(BaseModel):
     url: str = Field(min_length=8, max_length=4096)
 
 
-def check_url(value: str) -> str:
-    parsed = urlparse(value)
+TRACKING_PARAMS = {
+    "is_from_webapp", "sender_device", "sender_web_id", "share_app_id",
+    "share_item_id", "share_link_id", "share_author_id", "timestamp",
+    "checksum", " _r", "_r", "_t", "lang_source", "ug_btm",
+}
+
+
+def allowed_host(host: str) -> bool:
+    host = host.lower().rstrip(".")
+    return any(host == item or host.endswith("." + item) for item in ALLOWED_HOSTS)
+
+
+class SafeRedirectHandler(HTTPRedirectHandler):
+    """Follow only HTTPS redirects that remain on supported media domains."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        from urllib.parse import urljoin
+        target = urlparse(urljoin(req.full_url, newurl))
+        if target.scheme != "https" or not allowed_host(target.hostname or ""):
+            raise HTTPError(req.full_url, code, "Unsafe redirect target", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def normalize_url(value: str) -> str:
+    parsed = urlparse(value.strip())
     host = (parsed.hostname or "").lower()
-    if parsed.scheme != "https" or not any(host == item or host.endswith("." + item) for item in ALLOWED_HOSTS):
+    if parsed.scheme != "https" or not allowed_host(host):
         raise HTTPException(status_code=400, detail="Unsupported or unsafe media URL")
-    return value
+
+    # Resolve TikTok/FB short links so both extractors receive the canonical post URL.
+    if host in {"vt.tiktok.com", "vm.tiktok.com", "fb.watch"}:
+        try:
+            opener = build_opener(SafeRedirectHandler())
+            request = Request(value, headers={
+                "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1",
+                "Range": "bytes=0-0",
+            }, method="GET")
+            response = opener.open(request, timeout=8)
+            try:
+                final_url = response.geturl()
+            finally:
+                response.close()
+            final = urlparse(final_url)
+            if final.scheme == "https" and allowed_host(final.hostname or ""):
+                parsed = final
+        except HTTPException:
+            raise
+        except Exception as exc:
+            # A short-link redirect may be blocked by the platform; keep the validated original.
+            logger.info("Short URL expansion skipped host=%s type=%s", host, type(exc).__name__)
+
+    # Strip known share/tracking parameters without touching content identifiers.
+    query = [
+        (key, val) for key, val in parse_qsl(parsed.query, keep_blank_values=True)
+        if key.lower() not in TRACKING_PARAMS
+    ]
+    return urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", urlencode(query, doseq=True), ""))
+
+
+def check_url(value: str) -> str:
+    return normalize_url(value)
 
 
 def inspect_sync(url: str) -> dict[str, Any]:
@@ -56,7 +111,7 @@ def inspect_sync(url: str) -> dict[str, Any]:
 
     # Facebook increasingly rejects generic HTTP clients. curl-cffi is installed
     # through the yt-dlp extra; impersonate only Facebook, not every extractor.
-    if is_facebook:
+    if is_facebook or host.endswith("tiktok.com") or host.endswith("instagram.com"):
         opts["impersonate"] = "chrome"
 
     with yt_dlp.YoutubeDL(opts) as ydl:
