@@ -152,3 +152,83 @@ async def inspect(body: InspectRequest, request: Request, x_api_key: str | None 
     except Exception as exc:
         logger.exception("Media inspection failed for host=%s (%s)", urlparse(url).hostname, type(exc).__name__)
         raise HTTPException(status_code=422, detail="The media source could not be inspected. It may require login or may be temporarily blocking automated requests.") from exc
+
+
+class ResolveRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=4096)
+    mode: str = Field(default="video")
+    quality: str = Field(default="1080")
+
+
+@app.post("/resolve")
+async def resolve_fallback(body: ResolveRequest, x_api_key: str | None = Header(default=None)):
+    """Fallback resolver for posts Cobalt cannot extract; returns only direct progressive video URLs."""
+    expected = os.getenv("METADATA_API_KEY", "")
+    if not expected or not x_api_key or not hmac.compare_digest(x_api_key, expected):
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    url = check_url(body.url)
+    if body.mode != "video":
+        raise HTTPException(status_code=422, detail="Fallback currently supports progressive video only")
+    try:
+        result = await asyncio.wait_for(asyncio.to_thread(resolve_video_sync, url, body.quality), timeout=48)
+        return result
+    except asyncio.TimeoutError as exc:
+        raise HTTPException(status_code=504, detail="Fallback extraction timed out") from exc
+    except Exception as exc:
+        logger.exception("Fallback resolve failed for host=%s (%s)", urlparse(url).hostname, type(exc).__name__)
+        raise HTTPException(status_code=422, detail="No directly downloadable progressive video format was available") from exc
+
+
+def resolve_video_sync(url: str, quality: str) -> dict[str, Any]:
+    host = (urlparse(url).hostname or "").lower()
+    social = any(host == root or host.endswith("." + root) for root in ("tiktok.com", "facebook.com", "instagram.com"))
+    attempts = []
+    base = {
+        "quiet": True, "no_warnings": True, "skip_download": True,
+        "noplaylist": True, "socket_timeout": 18, "retries": 2,
+        "fragment_retries": 2, "extractor_retries": 2, "ignoreerrors": False,
+        "format": "best[height<=?%(height)s][vcodec!=none][acodec!=none]/best[vcodec!=none][acodec!=none]",
+    }
+    # First use yt-dlp's native extractor; retry social platforms with a browser TLS fingerprint.
+    attempts.append(dict(base))
+    if social:
+        impersonated = dict(base)
+        impersonated["impersonate"] = "chrome"
+        attempts.append(impersonated)
+    last_error = None
+    info = None
+    for opts in attempts:
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+            if info:
+                break
+        except Exception as exc:
+            last_error = exc
+            logger.warning("Fallback attempt failed host=%s type=%s", host, type(exc).__name__)
+    if not info:
+        raise ValueError("yt-dlp could not extract this post") from last_error
+
+    entries = [entry for entry in (info.get("entries") or []) if entry]
+    if entries:
+        raise ValueError("Multi-item post requires the picker flow")
+    formats = [f for f in (info.get("formats") or []) if f.get("url")
+               and f.get("vcodec") not in (None, "none")
+               and f.get("acodec") not in (None, "none")]
+    if not formats:
+        raise ValueError("No progressive video format with audio was found")
+    try:
+        target = int(quality)
+    except (TypeError, ValueError):
+        target = 1080
+    eligible = [f for f in formats if not f.get("height") or int(f.get("height") or 0) <= target]
+    pool = eligible or formats
+    chosen = max(pool, key=lambda f: (int(f.get("height") or 0), float(f.get("tbr") or 0)))
+    return {
+        "status": "ready",
+        "title": info.get("title") or "media",
+        "url": chosen["url"],
+        "expires": None,
+        "fallback": "yt-dlp",
+        "height": chosen.get("height"),
+    }
